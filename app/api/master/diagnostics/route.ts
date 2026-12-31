@@ -66,27 +66,6 @@ async function databaseCheck(token: string): Promise<Result> {
   } catch (error) { return networkFailure(id, start, error); }
 }
 
-async function firebaseProviderChecks(token: string): Promise<Result[]> {
-  const start=Date.now();
-  const failure=(state:State,code:string,detail:string)=>["onesignal","livekit"].map(id=>result(id,start,state,code,detail));
-  try {
-    const response=await fetch("https://us-central1-"+firebaseConfig.projectId+".cloudfunctions.net/diagnosticarServicios",{
-      method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},body:JSON.stringify({data:{}}),cache:"no-store",redirect:"error",signal:AbortSignal.timeout(25000),
-    });
-    if(response.status===404)return failure("partial","FUNCTION_NOT_DEPLOYED","Falta desplegar diagnosticarServicios en Firebase Cloud Functions.");
-    if(!response.ok)return failure("partial","FUNCTION_HTTP_"+response.status,"No fue posible ejecutar el diagnóstico autenticado en Cloud Functions. Revisa su despliegue y permisos.");
-    const payload=await response.json();
-    const checks=payload?.result?.checks;
-    if(!Array.isArray(checks))return failure("partial","INVALID_FUNCTION_RESPONSE","Cloud Functions respondió con un formato inesperado.");
-    return ["onesignal","livekit"].map(id=>{
-      const c=checks.find((v:Result)=>v.id===id);
-      return c&&["ok","partial","error"].includes(c.state)?c:result(id,start,"partial","MISSING_RESULT","Cloud Functions no devolvió este resultado.");
-    });
-  } catch {
-    return failure("partial","FUNCTION_UNAVAILABLE","No se pudo conectar al diagnóstico de Firebase Cloud Functions. Verifica su despliegue.");
-  }
-}
-
 async function radio(): Promise<Result> {
   const start = Date.now(), id = "radio";
   const endpoint = RADIO_HOST + "/socket.io/?EIO=4&transport=polling";
@@ -113,8 +92,8 @@ export async function POST(req: NextRequest) {
         : "No se pudo validar la sesión con Firebase.";
       return reply({ error: message, code: "HTTP_" + auth.status }, auth.status);
     }
-    const [database, providers, radioResult] = await Promise.all([databaseCheck(auth.token), firebaseProviderChecks(auth.token), radio()]);
-    return reply({ checks: [auth.authResult, database, ...providers, radioResult], checkedAt: new Date().toISOString() });
+    const [database, radioResult] = await Promise.all([databaseCheck(auth.token), radio()]);
+    return reply({ checks: [auth.authResult, database, radioResult], checkedAt: new Date().toISOString() });
   } catch {
     return reply({ error: "No se pudo verificar el acceso o completar la consulta. Comprueba la conexión a Firebase." }, 503);
   }

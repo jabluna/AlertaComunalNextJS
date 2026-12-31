@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { list, ref } from "firebase/storage";
-import { auth, storage } from "@/lib/firebase";
+import { auth, storage, app } from "@/lib/firebase";
+import { getFunctions, httpsCallable } from "firebase/functions";
 import styles from "./diagnostics.module.css";
 import UserDiagnostics from "./user-diagnostics";
 
@@ -18,6 +19,21 @@ const services = [
 ];
 const labels: Record<State, string> = { ok: "Verificado", partial: "Parcial / revisar", error: "Error", pending: "Sin comprobar" };
 function initial(): Check[] { return services.map(s => ({ id:s.id, state:"pending", code:"—", detail:"Pendiente de comprobación.", latencyMs:null, checkedAt:"" })); }
+
+async function providerChecks(): Promise<Check[]> {
+  const start=Date.now();
+  const failure=(code:string,detail:string):Check[]=>["onesignal","livekit"].map(id=>({id,state:"partial",code,detail,latencyMs:Date.now()-start,checkedAt:new Date().toISOString()}));
+  try {
+    const call=httpsCallable<Record<string,never>,{checks:Check[]}>(getFunctions(app,"us-central1"),"diagnosticarServicios",{timeout:35000});
+    const {data}=await call({});
+    if(!Array.isArray(data?.checks))return failure("INVALID_FUNCTION_RESPONSE","Cloud Functions no devolvió los diagnósticos esperados.");
+    return ["onesignal","livekit"].map(id=>data.checks.find(c=>c.id===id&&["ok","partial","error"].includes(c.state))||failure("MISSING_RESULT","Falta el resultado del servicio.").find(c=>c.id===id)!);
+  } catch(err:unknown) {
+    const code=typeof err==="object"&&err!==null&&"code" in err?String(err.code):"FUNCTION_UNAVAILABLE";
+    const detail=code==="functions/unauthenticated"?"La función no aceptó la sesión Firebase. Cierra sesión, vuelve a ingresar y consulta los registros de diagnosticarServicios.":code==="functions/permission-denied"?"La función rechazó el permiso del propietario. Revisa la identidad y los registros.":code==="functions/not-found"?"No se encontró diagnosticarServicios en us-central1. Comprueba su despliegue.":"No se pudo ejecutar diagnosticarServicios. Revisa los registros de Cloud Functions.";
+    return failure(code,detail);
+  }
+}
 
 async function storageCheck(): Promise<Check> {
   const start = Date.now();
@@ -56,20 +72,21 @@ export default function DiagnosticsPanel() {
     request.current = abort;
     setBusy(true); setError(""); setCopied(false); setLast(""); setSelected(null);
     setChecks(initial());
-    const timer = setTimeout(() => abort.abort(), 45000);
+    const timer = setTimeout(() => abort.abort(), 60000);
     try {
       const user = auth.currentUser;
       if (!user) throw new Error("No hay sesión activa. Inicia sesión como maestro.");
-      const token = await user.getIdToken();
+      const token = await user.getIdToken(true);
       const res = await fetch("/api/master/diagnostics", { method:"POST", headers:{ Authorization:"Bearer "+token }, cache:"no-store", signal:abort.signal });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "No se pudo ejecutar el diagnóstico.");
       if (!mounted.current || request.current !== abort || abort.signal.aborted) return;
       const serverChecks: Check[] = Array.isArray(data.checks) ? data.checks : [];
       setChecks(initial().map(s => serverChecks.find(c => c.id === s.id) || s));
-      const storageResult = await storageCheck();
+      const [storageResult, providers] = await Promise.all([storageCheck(), providerChecks()]);
       if (!mounted.current || request.current !== abort || abort.signal.aborted) return;
-      setChecks(initial().map(s => s.id === "firebase-storage" ? storageResult : serverChecks.find(c => c.id === s.id) || s));
+      const allChecks = [...serverChecks, storageResult, ...providers];
+      setChecks(initial().map(s => allChecks.find(c => c.id === s.id) || s));
       setLast(new Date().toISOString());
     } catch (err) {
       if (mounted.current && request.current === abort) setError(abort.signal.aborted ? "La consulta superó el tiempo de espera. Intenta nuevamente." : err instanceof Error ? err.message : "No fue posible consultar los servicios.");
