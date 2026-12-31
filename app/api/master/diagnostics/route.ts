@@ -55,17 +55,27 @@ async function authorize(req: NextRequest) {
   if (/[#$\[\]/]/.test(key)) return { status: 403 as const };
   const check = await timedFetch(firebaseUrl("maestro_emails/" + encodeURIComponent(key), token));
   let permitted = check.ok && await check.json() === true;
-  // Compatibilidad con maestros anteriores al índice maestro_emails: consulta exacta, no descarga toda la colección.
+  // El panel Master y la app móvil usan /maestro como registro histórico.
+  // Leer únicamente este nodo evita depender de .indexOn: email (obligatorio
+  // en consultas REST orderBy, incluso si el SDK del navegador sí funciona).
+  // Se conserva el token del usuario y las reglas vigentes; no hay bypass.
   if (!permitted) {
-    for (const candidate of Array.from(new Set([email, email.toLowerCase()]))) {
-      const old = await timedFetch(firebaseUrl("maestro", token, { orderBy: JSON.stringify("email"), equalTo: JSON.stringify(candidate) }));
-      if (old.ok) {
-        const records = await old.json();
-        if (records && Object.values(records).some(v => typeof v === "object" && v !== null && (v as { email?: string }).email?.trim().toLowerCase() === email.toLowerCase())) { permitted = true; break; }
-      }
+    const legacy = await timedFetch(firebaseUrl("maestro", token));
+    if (legacy.ok) {
+      const records: unknown = await legacy.json();
+      permitted = records !== null && typeof records === "object" &&
+        Object.values(records).some((record: unknown) => {
+          if (!record || typeof record !== "object" || !("email" in record)) return false;
+          return typeof record.email === "string" &&
+            record.email.trim().toLowerCase() === email.toLowerCase();
+        });
+      if (!permitted) return { status: 403 as const, reason: "MASTER_NOT_REGISTERED" as const };
+    } else {
+      return legacy.status === 401 || legacy.status === 403
+        ? { status: 403 as const, reason: "MASTER_READ_DENIED" as const }
+        : { status: 503 as const, reason: "MASTER_READ_FAILED" as const };
     }
   }
-  if (!permitted) return { status: 403 as const };
   return { status: 200 as const, authResult, dbResult: result("firebase-db", dbStart, "ok", "READ_OK", "Realtime Database respondió y permitió verificar el registro maestro.") };
 }
 
@@ -133,7 +143,19 @@ async function radio(): Promise<Result> {
 export async function POST(req: NextRequest) {
   try {
     const auth = await authorize(req);
-    if (auth.status !== 200) return reply({ error: auth.status === 403 ? "No se pudo verificar tu autorización como maestro." : auth.status === 401 ? "Sesión inválida. Inicia sesión nuevamente." : "No se pudo validar la sesión con Firebase." }, auth.status);
+    if (auth.status !== 200) {
+      const reason = "reason" in auth ? auth.reason : undefined;
+      const message = reason === "MASTER_NOT_REGISTERED"
+        ? "El correo de tu sesión no figura en Emails Maestros. Comprueba que coincida con el registrado."
+        : reason === "MASTER_READ_DENIED"
+        ? "Firebase denegó la lectura del registro maestro. Revisa los permisos de Realtime Database."
+        : reason === "MASTER_READ_FAILED"
+        ? "No fue posible consultar el registro maestro en Firebase."
+        : auth.status === 403 ? "No se pudo verificar tu autorización como maestro."
+        : auth.status === 401 ? "Sesión inválida. Inicia sesión nuevamente."
+        : "No se pudo validar la sesión con Firebase.";
+      return reply({ error: message, code: reason || ("HTTP_" + auth.status) }, auth.status);
+    }
     const services = await Promise.all([oneSignal(), liveKit(), radio()]);
     return reply({ checks: [auth.authResult, auth.dbResult, ...services], checkedAt: new Date().toISOString() });
   } catch {

@@ -12,4 +12,4 @@ No usar NEXT_PUBLIC_ para estas variables. No copiar secretos de Functions al re
 
 Firebase comprueba la sesión, lectura de Realtime Database del maestro y listado mínimo del prefijo logos en Storage. Si las reglas de Storage niegan el listado, la prueba queda parcial. Radio verifica Engine.IO v4 con una sesión temporal que no entra a ningún nodo. La comprobación no mide audio WebRTC ni entrega de notificaciones, egress o streaming real.
 
-La autorización reconoce maestro_emails/{email normalizado} = true, y registros anteriores de maestro mediante consulta exacta por email si las reglas y el índice permiten dicha lectura. Si no se puede demostrar el permiso, se deniega la API de diagnóstico.
+La autorización reconoce maestro_emails/{email normalizado} = true, y registros anteriores de maestro mediante lectura autenticada del nodo maestro, comparando el correo en el servidor sin depender de un índice REST. La lista nunca se devuelve al cliente. Si no se puede demostrar el permiso, se deniega la API de diagnóstico.
