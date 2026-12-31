@@ -61,3 +61,7 @@
 @container (max-width:740px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.console{padding:13px}}
 @container (max-width:470px){.grid{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.command{align-items:flex-start;flex-wrap:wrap}.tools,.consoleFooter{flex-wrap:wrap}.command h2{font-size:19px}.serviceCard{padding:11px}}
 @media(prefers-reduced-motion:reduce){.rotating{animation:none}}
+
+.modeTabs{display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+.modeTabs button{border:1px solid #c9d8e4;background:#fff;color:#36566b;padding:10px 15px;border-radius:9px;font-size:13px;font-weight:750;cursor:pointer}
+.modeTabs button[aria-pressed="true"]{background:#10354a;border-color:#198b89;color:#fff;box-shadow:0 3px 12px #14384924}

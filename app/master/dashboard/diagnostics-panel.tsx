@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { list, ref } from "firebase/storage";
 import { auth, storage } from "@/lib/firebase";
 import styles from "./diagnostics.module.css";
+import UserDiagnostics from "./user-diagnostics";
 
 type State = "ok" | "partial" | "error" | "pending";
 type Check = { id: string; state: State; detail: string; code: string; latencyMs: number | null; checkedAt: string };
@@ -37,6 +38,7 @@ async function storageCheck(): Promise<Check> {
 }
 
 export default function DiagnosticsPanel() {
+  const [userMode, setUserMode] = useState(false);
   const [checks, setChecks] = useState<Check[]>(initial);
   const [busy, setBusy] = useState(false);
   const [last, setLast] = useState("");
@@ -106,7 +108,8 @@ export default function DiagnosticsPanel() {
   const selectedCheck = checks.find(c => c.id === selected);
   const visible = services.filter(s=>filter==="all"||checks.some(c=>c.id===s.id&&(c.state==="partial"||c.state==="error")));
   return <div className={styles.root}>
-    <div className={styles.console}>
+    <div className={styles.modeTabs} role="group" aria-label="Tipo de diagnóstico"><button aria-pressed={!userMode} onClick={()=>setUserMode(false)}>Infraestructura</button><button aria-pressed={userMode} onClick={()=>setUserMode(true)}>Verificar usuario</button></div>
+    {userMode ? <UserDiagnostics /> : <div className={styles.console}>
       <section className={styles.command}>
         <div className={styles.commandTitle}><div className={styles.radar}><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><circle cx="16" cy="16" r="12" stroke="currentColor" opacity=".5"/><circle cx="16" cy="16" r="7" stroke="currentColor" opacity=".6"/><path d="M16 16 26 6M16 2v4M30 16h-4M16 30v-4M2 16h4" stroke="currentColor" strokeWidth="1.5"/><circle cx="16" cy="16" r="2" fill="currentColor"/></svg></div><div><span className={styles.eyebrow}>ALERTA COMUNAL / SYSTEM HEALTH</span><h2>Infraestructura</h2><small>{busy?"Comprobando servicios…":last?"Actualizado: "+stamp(last):"Monitor de conectividad · Solo lectura"}</small></div></div>
         <button className={styles.primary} onClick={()=>void run()} disabled={busy}><span className={busy?styles.rotating:""} aria-hidden="true">↻</span>{busy?"Verificando":"Verificar todos"}</button>
@@ -132,7 +135,7 @@ export default function DiagnosticsPanel() {
         {!visible.length&&<p className={styles.empty}>No hay incidencias en esta vista.</p>}
       </div>
       <div className={styles.consoleFooter}><span><i/> PRUEBAS NO INTRUSIVAS</span><span>Sin envíos ni transmisiones · Los estados reflejan el alcance de cada prueba.</span></div>
-    </div>
+    </div>}
     <dialog ref={detailDialog} className={styles.dialog} onClose={()=>setSelected(null)} onClick={e=>{if(e.target===e.currentTarget)setSelected(null)}}>
       {selectedService&&selectedCheck&&<div className={styles.dialogBody} data-state={selectedCheck.state}><div className={styles.dialogHead}><div className={styles.serviceIcon}><ServiceIcon id={selectedService.id}/></div><div><span className={styles.group}>{selectedService.group}</span><h3>{selectedService.name}</h3></div><button onClick={()=>setSelected(null)} aria-label="Cerrar detalles">×</button></div><span className={styles.state}><i/>{labels[selectedCheck.state]}</span><p>{selectedService.scope}</p><p>{selectedCheck.detail}</p><dl><dt>Código</dt><dd>{selectedCheck.code}</dd><dt>Latencia</dt><dd>{selectedCheck.latencyMs===null?"—":selectedCheck.latencyMs+" ms"}</dd><dt>Comprobado</dt><dd>{stamp(selectedCheck.checkedAt)}</dd></dl></div>}
     </dialog>

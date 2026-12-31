@@ -2,14 +2,21 @@
 
 Ruta: /master/dashboard → Centro de diagnóstico.
 
-Pruebas de solo lectura, bajo sesión Firebase validada en servidor, exclusiva del propietario autorizado por UID y correo. No realizan envíos de push, creación de salas, grabaciones ni ingreso a canales de radio.
+Acceso exclusivo del propietario: UID y correo de la sesión Firebase se validan en el servidor. Las Cloud Functions comprueban por separado la identidad contra la misma huella. No se usa el registro de Emails Maestros.
 
-Configuración opcional en el entorno **del servidor Next.js** (por ejemplo, .env.local no versionado para desarrollo o secretos de Firebase App Hosting):
-- ONESIGNAL_REST_API_KEY: clave REST de la aplicación de OneSignal (también se acepta ONESIGNAL_API_KEY).
-- LIVEKIT_API_KEY y LIVEKIT_API_SECRET: credenciales del proyecto LiveKit.
+## Despliegue del backend compartido
 
-No usar NEXT_PUBLIC_ para estas variables. No copiar secretos de Functions al repositorio. Sin ellas se comprobará la respuesta HTTP de los endpoints y se indicará "Parcial / revisar"; esto no implica credenciales inválidas.
+Las funciones se encuentran en el repositorio alertacomunal, rama feat/android-mi-sirena-20261125, bajo functions/src/master-diagnostics.ts. Desde ese repositorio, compilar functions y desplegar únicamente:
 
-Firebase comprueba la sesión, lectura superficial de las claves de clients en Realtime Database y listado mínimo del prefijo logos en Storage. Si las reglas de Storage niegan el listado, la prueba queda parcial. Radio verifica Engine.IO v4 con una sesión temporal que no entra a ningún nodo. La comprobación no mide audio WebRTC ni entrega de notificaciones, egress o streaming real.
+```bash
+npm --prefix functions run build
+firebase deploy --project food-services-2a596 --only functions:diagnosticarServicios,functions:diagnosticarUsuarios
+```
 
-La autorización compara la huella SHA-256 del UID y correo devueltos por Firebase Authentication con la del propietario autorizado. No se consulta maestro ni maestro_emails. La huella no sustituye al token autenticado. No se publica el UID o correo en texto claro. La prueba RTDB es independiente: un error de lectura no impide comprobar los demás servicios.
+No es necesario volver a compilar las apps móviles. El backend reutiliza los secretos existentes ONESIGNAL_REST_API_KEY, LIVEKIT_API_KEY y LIVEKIT_API_SECRET. No ponerlos en Next.js ni en el navegador. Se requiere permiso IAM para leer estos secretos y enumerar RTDB/Auth con la cuenta de servicio. No se cambia ninguna regla.
+
+OneSignal: lectura autenticada limitada a una notificación; no se devuelve el mensaje. LiveKit: consulta de salas sin crear transmisiones. Radio: handshake Engine.IO. Firebase: autenticación, lectura superficial RTDB y listado mínimo de logos en Storage.
+
+Verificar usuario: búsqueda por correo exacto (incluye Auth aunque falte perfil), nombre/alias de perfil o código/nombre de nodo; revisa perfiles y allowedEmails por bloques de ocho nodos, hasta 15 filas por página. Devuelve presencia/estado de Auth, correo verificado, último acceso, permiso, perfil, claims y cantidad de IDs OneSignal con sufijos enmascarados. No confirma entrega push o suscripción activa del dispositivo. Se muestran incidencias sin modificar datos. Los resultados por nombre no incluyen cuentas Auth sin perfil, para ellas se usa el correo exacto. Si quedan nodos se ofrece continuar la búsqueda.
+
+Las pruebas son solo lectura y no envían notificaciones ni inician grabaciones, salas o canales PTT.

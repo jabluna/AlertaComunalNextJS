@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createHash, createHmac } from "node:crypto";
+import { createHash } from "node:crypto";
 import { firebaseConfig } from "@/lib/firebase-config";
 
 export const runtime = "nodejs";
@@ -7,8 +7,6 @@ export const dynamic = "force-dynamic";
 
 type State = "ok" | "partial" | "error";
 type Result = { id: string; state: State; detail: string; code: string; latencyMs: number; checkedAt: string };
-const ONESIGNAL_APP_ID = "5800e2f3-8822-41fd-bcc9-b843b8bb8407";
-const LIVEKIT_HOST = "https://alerta-comunal-nwzcgkse.livekit.cloud";
 const RADIO_HOST = "https://radio.testigoselectorales.com.co";
 const TIMEOUT = 8000;
 
@@ -68,48 +66,25 @@ async function databaseCheck(token: string): Promise<Result> {
   } catch (error) { return networkFailure(id, start, error); }
 }
 
-async function oneSignal(): Promise<Result> {
-  const start = Date.now(), id = "onesignal";
-  const secret = (process.env.ONESIGNAL_REST_API_KEY || process.env.ONESIGNAL_API_KEY || "").trim();
+async function firebaseProviderChecks(token: string): Promise<Result[]> {
+  const start=Date.now();
+  const failure=(state:State,code:string,detail:string)=>["onesignal","livekit"].map(id=>result(id,start,state,code,detail));
   try {
-    const response = await timedFetch("https://api.onesignal.com/apps/" + ONESIGNAL_APP_ID, {
-      headers: secret ? { Authorization: "Key " + secret } : {},
+    const response=await fetch("https://us-central1-"+firebaseConfig.projectId+".cloudfunctions.net/diagnosticarServicios",{
+      method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},body:JSON.stringify({data:{}}),cache:"no-store",redirect:"error",signal:AbortSignal.timeout(25000),
     });
-    if (response.ok && secret) {
-      const data = await response.json();
-      return data?.id === ONESIGNAL_APP_ID
-        ? result(id, start, "ok", "APP_READ_OK", "API autenticada: se confirmó la aplicación configurada. No se enviaron notificaciones.")
-        : result(id, start, "partial", "UNEXPECTED_RESPONSE", "La API respondió, pero no confirmó el identificador de la aplicación.");
-    }
-    if (!secret && [200, 401, 403].includes(response.status)) return result(id, start, "partial", "KEY_NOT_CONFIGURED", "La API responde. Falta configurar la clave REST en el servidor web para comprobar autorización.");
-    if ([401, 403].includes(response.status)) return result(id, start, "error", "HTTP_" + response.status, "OneSignal rechazó la clave o sus permisos. Revisa la configuración REST.");
-    return result(id, start, "error", "HTTP_" + response.status, "La consulta de la aplicación no fue satisfactoria.");
-  } catch (error) { return networkFailure(id, start, error); }
-}
-
-function roomListToken(key: string, secret: string) {
-  const now = Math.floor(Date.now() / 1000);
-  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-  const unsigned = encode({ alg: "HS256", typ: "JWT" }) + "." + encode({ iss: key, sub: "master-diagnostics", nbf: now - 5, exp: now + 60, video: { roomList: true } });
-  return unsigned + "." + createHmac("sha256", secret).update(unsigned).digest("base64url");
-}
-async function liveKit(): Promise<Result> {
-  const start = Date.now(), id = "livekit";
-  const key = (process.env.LIVEKIT_API_KEY || "").trim();
-  const secret = (process.env.LIVEKIT_API_SECRET || "").trim();
-  try {
-    const response = await timedFetch(LIVEKIT_HOST + "/twirp/livekit.RoomService/ListRooms", {
-      method: "POST", headers: { "Content-Type": "application/json", ...(key && secret ? { Authorization: "Bearer " + roomListToken(key, secret) } : {}) }, body: "{}",
+    if(response.status===404)return failure("partial","FUNCTION_NOT_DEPLOYED","Falta desplegar diagnosticarServicios en Firebase Cloud Functions.");
+    if(!response.ok)return failure("partial","FUNCTION_HTTP_"+response.status,"No fue posible ejecutar el diagnóstico autenticado en Cloud Functions. Revisa su despliegue y permisos.");
+    const payload=await response.json();
+    const checks=payload?.result?.checks;
+    if(!Array.isArray(checks))return failure("partial","INVALID_FUNCTION_RESPONSE","Cloud Functions respondió con un formato inesperado.");
+    return ["onesignal","livekit"].map(id=>{
+      const c=checks.find((v:Result)=>v.id===id);
+      return c&&["ok","partial","error"].includes(c.state)?c:result(id,start,"partial","MISSING_RESULT","Cloud Functions no devolvió este resultado.");
     });
-    if (response.ok && key && secret) {
-      const data = await response.json();
-      if (!Array.isArray(data.rooms) && Object.keys(data).length !== 0) return result(id, start, "partial", "UNEXPECTED_RESPONSE", "LiveKit respondió, pero no devolvió un listado reconocible.");
-      return result(id, start, "ok", "ROOM_LIST_OK", "API autenticada de LiveKit responde. No se creó ninguna sala ni transmisión.");
-    }
-    if ((!key || !secret) && [200, 401, 403].includes(response.status)) return result(id, start, "partial", "KEY_NOT_CONFIGURED", "El servidor LiveKit responde. Faltan las credenciales en el entorno web para verificar acceso a salas.");
-    if ([401, 403].includes(response.status)) return result(id, start, "error", "HTTP_" + response.status, "LiveKit rechazó las credenciales o el permiso de consulta de salas.");
-    return result(id, start, "error", "HTTP_" + response.status, "El endpoint de salas no respondió satisfactoriamente.");
-  } catch (error) { return networkFailure(id, start, error); }
+  } catch {
+    return failure("partial","FUNCTION_UNAVAILABLE","No se pudo conectar al diagnóstico de Firebase Cloud Functions. Verifica su despliegue.");
+  }
 }
 
 async function radio(): Promise<Result> {
@@ -138,8 +113,8 @@ export async function POST(req: NextRequest) {
         : "No se pudo validar la sesión con Firebase.";
       return reply({ error: message, code: "HTTP_" + auth.status }, auth.status);
     }
-    const services = await Promise.all([databaseCheck(auth.token), oneSignal(), liveKit(), radio()]);
-    return reply({ checks: [auth.authResult, ...services], checkedAt: new Date().toISOString() });
+    const [database, providers, radioResult] = await Promise.all([databaseCheck(auth.token), firebaseProviderChecks(auth.token), radio()]);
+    return reply({ checks: [auth.authResult, database, ...providers, radioResult], checkedAt: new Date().toISOString() });
   } catch {
     return reply({ error: "No se pudo verificar el acceso o completar la consulta. Comprueba la conexión a Firebase." }, 503);
   }
