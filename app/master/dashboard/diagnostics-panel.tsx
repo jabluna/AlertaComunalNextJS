@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { list, ref } from "firebase/storage";
 import { auth, storage } from "@/lib/firebase";
 import styles from "./diagnostics.module.css";
@@ -43,6 +43,8 @@ export default function DiagnosticsPanel() {
   const [error, setError] = useState("");
   const [filter, setFilter] = useState<"all"|"issues">("all");
   const [copied, setCopied] = useState(false);
+  const [selected, setSelected] = useState<string | null>(null);
+  const detailDialog = useRef<HTMLDialogElement>(null);
   const request = useRef<AbortController | null>(null);
   const mounted = useRef(false);
 
@@ -50,7 +52,7 @@ export default function DiagnosticsPanel() {
     if (request.current) return;
     const abort = new AbortController();
     request.current = abort;
-    setBusy(true); setError(""); setCopied(false);
+    setBusy(true); setError(""); setCopied(false); setLast(""); setSelected(null);
     setChecks(initial());
     const timer = setTimeout(() => abort.abort(), 45000);
     try {
@@ -60,15 +62,15 @@ export default function DiagnosticsPanel() {
       const res = await fetch("/api/master/diagnostics", { method:"POST", headers:{ Authorization:"Bearer "+token }, cache:"no-store", signal:abort.signal });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "No se pudo ejecutar el diagnóstico.");
-      if (!mounted.current || abort.signal.aborted) return;
+      if (!mounted.current || request.current !== abort || abort.signal.aborted) return;
       const serverChecks: Check[] = Array.isArray(data.checks) ? data.checks : [];
       setChecks(initial().map(s => serverChecks.find(c => c.id === s.id) || s));
       const storageResult = await storageCheck();
-      if (!mounted.current || abort.signal.aborted) return;
+      if (!mounted.current || request.current !== abort || abort.signal.aborted) return;
       setChecks(initial().map(s => s.id === "firebase-storage" ? storageResult : serverChecks.find(c => c.id === s.id) || s));
       setLast(new Date().toISOString());
     } catch (err) {
-      if (mounted.current) setError(abort.signal.aborted ? "La consulta superó el tiempo de espera. Intenta nuevamente." : err instanceof Error ? err.message : "No fue posible consultar los servicios.");
+      if (mounted.current && request.current === abort) setError(abort.signal.aborted ? "La consulta superó el tiempo de espera. Intenta nuevamente." : err instanceof Error ? err.message : "No fue posible consultar los servicios.");
     } finally {
       clearTimeout(timer);
       if (request.current === abort) { request.current = null; if (mounted.current) setBusy(false); }
@@ -80,6 +82,13 @@ export default function DiagnosticsPanel() {
     void run();
     return () => { mounted.current = false; request.current?.abort(); request.current = null; };
   }, [run]);
+
+  useEffect(() => {
+    const dialog = detailDialog.current;
+    if (!dialog) return;
+    if (selected && !dialog.open) dialog.showModal();
+    if (!selected && dialog.open) dialog.close();
+  }, [selected]);
 
   const ok = checks.filter(c=>c.state==="ok").length;
   const partial = checks.filter(c=>c.state==="partial").length;
@@ -93,32 +102,51 @@ export default function DiagnosticsPanel() {
     } catch { setCopied(false); setError("No fue posible copiar el informe. Puedes seleccionar los resultados manualmente."); }
   }
 
+  const selectedService = services.find(s => s.id === selected);
+  const selectedCheck = checks.find(c => c.id === selected);
+  const visible = services.filter(s=>filter==="all"||checks.some(c=>c.id===s.id&&(c.state==="partial"||c.state==="error")));
   return <div className={styles.root}>
-    <section className={styles.banner}>
-      <div><span className={styles.eyebrow}>MONITORIZACIÓN · SOLO LECTURA</span><h2>Estado de los servicios</h2><p>Comprueba conectividad, permisos y tiempos de respuesta antes de realizar cambios. No se envían alertas ni se inician transmisiones.</p></div>
-      <button className={styles.primary} onClick={()=>void run()} disabled={busy}>{busy ? "Comprobando..." : "↻ Verificar todos"}</button>
-    </section>
-    <div className={styles.stats}>
-      {[{name:"Verificados",n:ok,style:"ok"},{name:"Por revisar",n:partial,style:"partial"},{name:"Errores",n:failed,style:"error"},{name:"Pendientes",n:pending,style:"pending"}].map(s=><div key={s.name} className={styles.stat}><span>{s.name}</span><strong className={styles[s.style]}>{s.n}</strong></div>)}
-    </div>
-    {error && <div className={styles.errorNotice} role="alert">{error}</div>}
-    <section className={styles.panel}>
-      <div className={styles.panelHead}><div><h3>Servicios integrados</h3><p>Última comprobación: {stamp(last)}</p></div><div className={styles.actions}>
-        <select value={filter} onChange={e=>setFilter(e.target.value as "all"|"issues")} aria-label="Filtrar resultados"><option value="all">Todos los servicios</option><option value="issues">Solo por revisar y errores</option></select>
-        <button onClick={()=>void copyReport()} disabled={busy || !last}>{copied ? "Copiado" : "Copiar informe"}</button>
-      </div></div>
-      <div className={styles.rows} aria-live="polite">
-        {services.filter(s=>filter==="all"||checks.some(c=>c.id===s.id&&(c.state==="partial"||c.state==="error"))).map(s=>{
+    <div className={styles.console}>
+      <section className={styles.command}>
+        <div className={styles.commandTitle}><div className={styles.radar}><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><circle cx="16" cy="16" r="12" stroke="currentColor" opacity=".5"/><circle cx="16" cy="16" r="7" stroke="currentColor" opacity=".6"/><path d="M16 16 26 6M16 2v4M30 16h-4M16 30v-4M2 16h4" stroke="currentColor" strokeWidth="1.5"/><circle cx="16" cy="16" r="2" fill="currentColor"/></svg></div><div><span className={styles.eyebrow}>ALERTA COMUNAL / SYSTEM HEALTH</span><h2>Infraestructura</h2><small>{busy?"Comprobando servicios…":last?"Actualizado: "+stamp(last):"Monitor de conectividad · Solo lectura"}</small></div></div>
+        <button className={styles.primary} onClick={()=>void run()} disabled={busy}><span className={busy?styles.rotating:""} aria-hidden="true">↻</span>{busy?"Verificando":"Verificar todos"}</button>
+      </section>
+      <div className={styles.stats}>
+        {[{name:"OK",n:ok,state:"ok"},{name:"Por revisar",n:partial,state:"partial"},{name:"Errores",n:failed,state:"error"},{name:"Pendientes",n:pending,state:"pending"}].map(s=><div key={s.name} className={styles.stat} data-state={s.state}><i/><strong>{s.n}</strong><span>{s.name}</span></div>)}
+      </div>
+      {error && <div className={styles.errorNotice} role="alert">{error}</div>}
+      <div className={styles.tools}>
+        <span className={styles.eyebrow}>{services.length} SERVICIOS · {visible.length} VISIBLES</span>
+        <div className={styles.actions}><select value={filter} onChange={e=>setFilter(e.target.value as "all"|"issues")} aria-label="Filtrar resultados"><option value="all">Todos</option><option value="issues">Solo incidencias</option></select><button onClick={()=>void copyReport()} disabled={busy||!last}>{copied?"Copiado":"Copiar informe"}</button></div>
+      </div>
+      <div className={styles.grid} aria-live="polite">
+        {visible.map(s=>{
           const c=checks.find(x=>x.id===s.id)!;
-          return <article className={styles.row} key={s.id}>
-            <div className={styles.serviceIcon}>{s.icon}</div>
-            <div className={styles.serviceInfo}><small>{s.group}</small><h4>{s.name}</h4><p>{s.scope}</p><p className={styles.detail}>{c.detail}</p><code>{c.code}</code></div>
-            <div className={styles.result}><span className={styles.pill+" "+styles[c.state]}><i/>{busy&&c.state==="pending"?"Comprobando":labels[c.state]}</span><strong>{c.latencyMs===null?"—":c.latencyMs+" ms"}</strong><small>{c.checkedAt?new Date(c.checkedAt).toLocaleTimeString("es-CO"):"—"}</small></div>
+          return <article className={styles.serviceCard} data-state={c.state} key={s.id}>
+            <div className={styles.cardTop}><div className={styles.serviceIcon}><ServiceIcon id={s.id}/></div><span className={styles.state}><i/>{busy&&c.state==="pending"?"Comprobando":labels[c.state]}</span></div>
+            <span className={styles.group}>{s.group}</span><h3>{s.name}</h3>
+            <div className={styles.telemetry}><div><span>RESPUESTA</span><strong>{c.latencyMs===null?"—":c.latencyMs}<small>{c.latencyMs===null?"":" ms"}</small></strong></div><div className={styles.signal} aria-hidden="true">{[8,13,19,25,32].map((height,index)=><i key={index} style={{height}}/>)}</div></div>
+            <div className={styles.cardFoot}><code title={c.code}>{c.code}</code><button onClick={()=>setSelected(s.id)}>Detalles ↗</button></div>
           </article>;
         })}
-        {filter==="issues"&&!partial&&!failed&&<p className={styles.empty}>No hay comprobaciones con incidencias en esta vista.</p>}
+        {!visible.length&&<p className={styles.empty}>No hay incidencias en esta vista.</p>}
       </div>
-    </section>
-    <section className={styles.note}><h3>Alcance de las comprobaciones</h3><p>Verificado significa que la prueba descrita respondió correctamente, no que se haya comprobado una notificación en un teléfono, la grabación de video o el audio entre dos radios. Las claves de OneSignal y LiveKit, si se configuran, permanecen exclusivamente en el servidor. El historial de esta primera versión se conserva solo mientras está abierta la pestaña.</p></section>
+      <div className={styles.consoleFooter}><span><i/> PRUEBAS NO INTRUSIVAS</span><span>Sin envíos ni transmisiones · Los estados reflejan el alcance de cada prueba.</span></div>
+    </div>
+    <dialog ref={detailDialog} className={styles.dialog} onClose={()=>setSelected(null)} onClick={e=>{if(e.target===e.currentTarget)setSelected(null)}}>
+      {selectedService&&selectedCheck&&<div className={styles.dialogBody} data-state={selectedCheck.state}><div className={styles.dialogHead}><div className={styles.serviceIcon}><ServiceIcon id={selectedService.id}/></div><div><span className={styles.group}>{selectedService.group}</span><h3>{selectedService.name}</h3></div><button onClick={()=>setSelected(null)} aria-label="Cerrar detalles">×</button></div><span className={styles.state}><i/>{labels[selectedCheck.state]}</span><p>{selectedService.scope}</p><p>{selectedCheck.detail}</p><dl><dt>Código</dt><dd>{selectedCheck.code}</dd><dt>Latencia</dt><dd>{selectedCheck.latencyMs===null?"—":selectedCheck.latencyMs+" ms"}</dd><dt>Comprobado</dt><dd>{stamp(selectedCheck.checkedAt)}</dd></dl></div>}
+    </dialog>
   </div>;
+}
+
+function ServiceIcon({id}:{id:string}) {
+  const paths: Record<string, ReactNode> = {
+    "firebase-auth": <><path d="M12 3 4 6v6c0 5 5 8 8 9 3-1 8-4 8-9V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></>,
+    "firebase-db": <><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/></>,
+    "firebase-storage": <><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 13h18M7 16h1m3 0h1"/></>,
+    onesignal: <><path d="M5 17h14l-2-4V9a5 5 0 0 0-10 0v4l-2 4ZM10 21h4"/><path d="M3 9a9 9 0 0 1 3-6m15 6a9 9 0 0 0-3-6"/></>,
+    livekit: <><rect x="3" y="6" width="13" height="12" rx="3"/><path d="m16 10 5-3v10l-5-3"/></>,
+    radio: <><path d="M12 13v8m-4 0h8M8 7a6 6 0 0 0 0 8m8-8a6 6 0 0 1 0 8M4 4a10 10 0 0 0 0 14M20 4a10 10 0 0 1 0 14"/><circle cx="12" cy="11" r="2"/></>,
+  };
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[id]}</svg>;
 }

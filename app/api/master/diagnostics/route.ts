@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { firebaseConfig } from "@/lib/firebase-config";
 
 export const runtime = "nodejs";
@@ -18,7 +18,8 @@ function timedFetch(url: string, init: RequestInit = {}) {
 function reply(body: unknown, status = 200) {
   return NextResponse.json(body, { status, headers: { "Cache-Control": "no-store, private" } });
 }
-function emailKey(email: string) { return email.trim().toLowerCase().replace(/\./g, ","); }
+// Huella del UID y correo del propietario autorizado; no es una credencial.
+const OWNER_FINGERPRINT = "8f09fdad7e08b2f53ae5764d1a2a0a5bfd29494386d73ef0e144369ab6963371";
 function firebaseUrl(path: string, token: string, params: Record<string, string> = {}) {
   const url = new URL(firebaseConfig.databaseURL + "/" + path + ".json");
   url.searchParams.set("auth", token);
@@ -35,7 +36,7 @@ function networkFailure(id: string, start: number, error: unknown) {
   return result(id, start, "error", timeout ? "TIMEOUT" : "NETWORK", timeout ? "El servicio no respondió dentro de 8 segundos." : "No fue posible establecer conexión desde el servidor web.");
 }
 
-// El token de Firebase se valida con Google. Solo se autorizan correos inscritos como maestros.
+// Google verifica el ID token; únicamente se permite el UID y correo del propietario.
 async function authorize(req: NextRequest) {
   const authHeader = req.headers.get("authorization") || "";
   if (!authHeader.startsWith("Bearer ")) return { status: 401 as const };
@@ -47,36 +48,24 @@ async function authorize(req: NextRequest) {
   });
   if (!lookup.ok) return { status: lookup.status === 400 || lookup.status === 401 || lookup.status === 403 ? 401 as const : 503 as const };
   const account = (await lookup.json()).users?.[0];
-  if (!account?.email || account.disabled === true) return { status: 403 as const };
-  const authResult = result("firebase-auth", authStart, "ok", "TOKEN_VALID", "Firebase Authentication validó la sesión actual.");
-  const dbStart = Date.now();
-  const email = String(account.email).trim();
-  const key = emailKey(email);
-  if (/[#$\[\]/]/.test(key)) return { status: 403 as const };
-  const check = await timedFetch(firebaseUrl("maestro_emails/" + encodeURIComponent(key), token));
-  let permitted = check.ok && await check.json() === true;
-  // El panel Master y la app móvil usan /maestro como registro histórico.
-  // Leer únicamente este nodo evita depender de .indexOn: email (obligatorio
-  // en consultas REST orderBy, incluso si el SDK del navegador sí funciona).
-  // Se conserva el token del usuario y las reglas vigentes; no hay bypass.
-  if (!permitted) {
-    const legacy = await timedFetch(firebaseUrl("maestro", token));
-    if (legacy.ok) {
-      const records: unknown = await legacy.json();
-      permitted = records !== null && typeof records === "object" &&
-        Object.values(records).some((record: unknown) => {
-          if (!record || typeof record !== "object" || !("email" in record)) return false;
-          return typeof record.email === "string" &&
-            record.email.trim().toLowerCase() === email.toLowerCase();
-        });
-      if (!permitted) return { status: 403 as const, reason: "MASTER_NOT_REGISTERED" as const };
-    } else {
-      return legacy.status === 401 || legacy.status === 403
-        ? { status: 403 as const, reason: "MASTER_READ_DENIED" as const }
-        : { status: 503 as const, reason: "MASTER_READ_FAILED" as const };
+  if (!account?.email || typeof account.localId !== "string" || account.disabled === true) return { status: 403 as const };
+  const fingerprint = createHash("sha256").update(account.localId + "\n" + String(account.email).trim().toLowerCase(), "utf8").digest("hex");
+  if (fingerprint !== OWNER_FINGERPRINT) return { status: 403 as const };
+  return { status: 200 as const, token, authResult: result("firebase-auth", authStart, "ok", "OWNER_VERIFIED", "Firebase validó la sesión y la identidad del propietario autorizado.") };
+}
+
+// La lectura de RTDB es una prueba independiente, no un requisito de acceso.
+async function databaseCheck(token: string): Promise<Result> {
+  const start = Date.now(), id = "firebase-db";
+  try {
+    const response = await timedFetch(firebaseUrl("clients", token, { shallow: "true" }));
+    if (response.ok) {
+      await response.json();
+      return result(id, start, "ok", "READ_OK", "Realtime Database permitió consultar las claves de los nodos, sin descargar sus datos.");
     }
-  }
-  return { status: 200 as const, authResult, dbResult: result("firebase-db", dbStart, "ok", "READ_OK", "Realtime Database respondió y permitió verificar el registro maestro.") };
+    if ([401, 403].includes(response.status)) return result(id, start, "partial", "HTTP_" + response.status, "Realtime Database responde, pero las reglas no permiten esta lectura.");
+    return result(id, start, "error", "HTTP_" + response.status, "Realtime Database no respondió satisfactoriamente.");
+  } catch (error) { return networkFailure(id, start, error); }
 }
 
 async function oneSignal(): Promise<Result> {
@@ -144,20 +133,13 @@ export async function POST(req: NextRequest) {
   try {
     const auth = await authorize(req);
     if (auth.status !== 200) {
-      const reason = "reason" in auth ? auth.reason : undefined;
-      const message = reason === "MASTER_NOT_REGISTERED"
-        ? "El correo de tu sesión no figura en Emails Maestros. Comprueba que coincida con el registrado."
-        : reason === "MASTER_READ_DENIED"
-        ? "Firebase denegó la lectura del registro maestro. Revisa los permisos de Realtime Database."
-        : reason === "MASTER_READ_FAILED"
-        ? "No fue posible consultar el registro maestro en Firebase."
-        : auth.status === 403 ? "No se pudo verificar tu autorización como maestro."
+      const message = auth.status === 403 ? "Acceso exclusivo del propietario autorizado. Comprueba la sesión de Firebase."
         : auth.status === 401 ? "Sesión inválida. Inicia sesión nuevamente."
         : "No se pudo validar la sesión con Firebase.";
-      return reply({ error: message, code: reason || ("HTTP_" + auth.status) }, auth.status);
+      return reply({ error: message, code: "HTTP_" + auth.status }, auth.status);
     }
-    const services = await Promise.all([oneSignal(), liveKit(), radio()]);
-    return reply({ checks: [auth.authResult, auth.dbResult, ...services], checkedAt: new Date().toISOString() });
+    const services = await Promise.all([databaseCheck(auth.token), oneSignal(), liveKit(), radio()]);
+    return reply({ checks: [auth.authResult, ...services], checkedAt: new Date().toISOString() });
   } catch {
     return reply({ error: "No se pudo verificar el acceso o completar la consulta. Comprueba la conexión a Firebase." }, 503);
   }
