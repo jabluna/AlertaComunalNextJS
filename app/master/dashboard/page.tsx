@@ -8,6 +8,7 @@ import { ref as storageRef, uploadBytes, getDownloadURL } from "firebase/storage
 import { httpsCallable } from "firebase/functions";
 import { auth, db, storage, functions } from "@/lib/firebase";
 import styles from "./dashboard.module.css";
+import DiagnosticsPanel from "./diagnostics-panel";
 
 type AnyData = Record<string, any>;
 
@@ -99,7 +100,7 @@ export default function MasterDashboardPage() {
   const [search, setSearch] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 5;
-  const [tab, setTab] = useState<"clientes"|"multinodos"|"maestros"|"planes">("clientes");
+  const [tab, setTab] = useState<"clientes"|"multinodos"|"maestros"|"planes"|"diagnostico">("clientes");
   const [modal, setModal] = useState<null|"client"|"delete"|"multi"|"master"|"choice"|"additional">(null);
   const [form, setForm] = useState<any>(emptyClient);
   const [editing, setEditing] = useState<ClientRow|null>(null);
@@ -594,6 +595,7 @@ export default function MasterDashboardPage() {
           <button className={tab==="multinodos"?styles.active:""} onClick={()=>setTab("multinodos")}><i>02</i><span>Multi Nodos</span></button>
           <button className={tab==="maestros"?styles.active:""} onClick={()=>setTab("maestros")}><i>03</i><span>Emails Maestros</span></button>
           <button className={tab==="planes"?styles.active:""} onClick={()=>setTab("planes")}><i>04</i><span>Planes</span></button>
+          <button className={tab==="diagnostico"?styles.active:""} onClick={()=>setTab("diagnostico")}><i>05</i><span>Centro de diagnóstico</span></button>
         </nav>
         <div className={styles.sidebarBottom}>
           <div className={styles.service}><span className={firebaseStatus==="Conectado"?styles.online:styles.offline}/><div><b>Firebase</b><small>{firebaseStatus}</small></div></div>
@@ -603,7 +605,7 @@ export default function MasterDashboardPage() {
 
       <section className={styles.content}>
         <header className={styles.topbar}>
-          <div><span className={styles.kicker}>CONSOLA ADMINISTRATIVA</span><h1>{tab==="clientes"?"Gestión de Clientes":tab==="multinodos"?"Gestión de Multi Nodos":tab==="maestros"?"Emails Maestros":"Planes y Vencimientos"}</h1></div>
+          <div><span className={styles.kicker}>CONSOLA ADMINISTRATIVA</span><h1>{tab==="clientes"?"Gestión de Clientes":tab==="multinodos"?"Gestión de Multi Nodos":tab==="maestros"?"Emails Maestros":tab==="planes"?"Planes y Vencimientos":"Centro de diagnóstico"}</h1></div>
           <div className={styles.headerActions}>
             {tab==="clientes" && <button className={styles.primary} onClick={()=>setModal("choice")}>+ Cliente nuevo</button>}
             {tab==="multinodos" && <button className={styles.primary} onClick={()=>openMulti()}>+ Asignar nodos</button>}
@@ -652,6 +654,8 @@ export default function MasterDashboardPage() {
         {tab==="multinodos" && <div className={styles.panel}><div className={styles.panelHead}><div><h2>Asignaciones Multi Nodo</h2><p>Emails con acceso a uno o varios nodos y sus Player IDs.</p></div></div><div className={styles.tableWrap}><table><thead><tr><th>Email</th><th>Nodos asignados</th><th>Player IDs</th><th>Acciones</th></tr></thead><tbody>{multiNodes.map(r=><tr key={r.key}><td><strong>{r.email}</strong></td><td><div className={styles.chips}>{r.nodos.map((n:string)=><span key={n}>{n}</span>)}</div></td><td>{Object.keys(r.playerIds||{}).length}</td><td><div className={styles.actions}><button onClick={()=>assignPlayerIds(r)}>Asignar IDs</button><button onClick={()=>openMulti(r)}>Editar</button><button className={styles.dangerBtn} onClick={()=>deleteMulti(r)}>Eliminar</button></div></td></tr>)}</tbody></table></div></div>}
 
         {tab==="maestros" && <div className={styles.panel}><div className={styles.panelHead}><div><h2>Usuarios maestros</h2><p>Correos autorizados para administración maestra.</p></div></div><div className={styles.tableWrap}><table><thead><tr><th>Email</th><th>Acciones</th></tr></thead><tbody>{masters.map(m=><tr key={m.key}><td><strong>{m.email}</strong></td><td><button className={styles.dangerBtn} onClick={()=>deleteMaster(m.key,m.email)}>Eliminar</button></td></tr>)}</tbody></table></div></div>}
+
+        {tab==="diagnostico" && <DiagnosticsPanel />}
 
         {tab==="planes" && <>
           <div className={styles.metrics}>
